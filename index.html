@@ -772,8 +772,9 @@
           <strong>TMX-QUANTUM</strong> runs inside Telegram for <strong>The Open Network (TON)</strong>. Accumulate 💎 across 15-second pulse rounds, complete community and ecosystem quests, and link your wallet via <strong>TON Connect</strong> for future on-chain reward eligibility.
         </p>
       </section>
-  </main>
-      <!-- TASKS TAB -->
+    </main>
+
+    <!-- TASKS TAB -->
     <section id="panel-tasks" class="tab-panel">
       <div class="card">
         <h2 class="card-title">Ecosystem & Community Quests</h2>
@@ -1075,11 +1076,13 @@
       <span class="nav-icon">❓</span>
       <span>FAQ</span>
     </button>
-          </nav>
-            <script>
+  </nav>
+
+  <script>
     const CONFIG = {
       API_BASE_URL: "",
       ONCLICKA_SPOT_ID: "615600",
+      ONCLICKA_SCRIPT_SRC: "https://js.onclckvd.com/in-stream-ad-admanager/tma.js",
       TON_APP_URL: "https://ton.app",
       TON_MANIFEST_URL: "https://www.tmxquantum.site/tonconnect-manifest.json",
       BOT_USERNAME: "Tmxqunbot",
@@ -1089,7 +1092,8 @@
       SPIN_PRIZES: [25, 50, 100, 150, 250, 500],
       ROUND_SECONDS: 15,
       STORAGE_KEY: "tmxq_quantum_core_v1",
-      REQUEST_TIMEOUT_MS: 10000
+      REQUEST_TIMEOUT_MS: 10000,
+      SYNC_COOLDOWN_MS: 2500
     };
 
     const STARS_ITEMS = [
@@ -1117,8 +1121,8 @@
 
     const questOpenedAt = {};
     const MIN_QUEST_DWELL_MS = 5000;
-
     const telemetryEntries = [];
+    const volatileStore = {};
 
     function pushTelemetry(level, message, meta = null) {
       const stamp = new Date().toLocaleTimeString();
@@ -1189,8 +1193,6 @@
       leaderboard: [...SEED_STANDINGS]
     };
 
-    const volatileStore = {};
-
     function readStorage(key) {
       try {
         return window.localStorage.getItem(key);
@@ -1243,9 +1245,14 @@
     let pulseTicker = null;
     let showOnClickaAd = null;
     let onClickaInitPromise = null;
+    let adPlaying = false;
     let tonConnectUi = null;
     let wheelAngleDeg = 0;
     let wheelBusy = false;
+    let syncInFlight = null;
+    let lastSyncAt = 0;
+    let lbInFlight = null;
+    let lastLbAt = 0;
 
     function persistAppState() {
       const snapshot = {
@@ -1671,11 +1678,9 @@
     async function pollAfterStarsPayment(prevBalance, prevPro) {
       for (let i = 0; i < 5; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
-        const res = await callApi("/api/state", {});
-        if (!res.ok) continue;
-        applyRemoteProfileState(res.data);
-        renderUI();
-        if (state.balance !== prevBalance || state.isPro !== prevPro) {
+        lastSyncAt = 0;
+        const ok = await syncUserData(false);
+        if (ok && (state.balance !== prevBalance || state.isPro !== prevPro)) {
           showBanner(`Stars payment confirmed! Balance: ${state.balance} 💎`, "success");
           return;
         }
@@ -1853,45 +1858,81 @@
     }
 
     async function syncUserData(showFeedback = false) {
-      const profile = resolveOperatorProfile();
-      const { startParam } = getSessionContext();
-      const res = await callApi("/api/state", {
-        user_id: profile.user_id,
-        username: profile.username,
-        start_param: startParam || state.referredBy || null
-      });
-
-      if (res.ok && readBalanceField(res.data) !== null) {
-        applyRemoteProfileState(res.data);
+      const now = Date.now();
+      if (!showFeedback && syncInFlight) return syncInFlight;
+      if (!showFeedback && (now - lastSyncAt) < CONFIG.SYNC_COOLDOWN_MS) {
         renderUI();
-        if (showFeedback) {
-          showBanner(`Synced profile & balance (${state.balance} 💎) with MongoDB Atlas.`, "success");
-        }
         return true;
       }
 
-      renderUI();
-      if (showFeedback) {
-        showBanner(`Using local profile & balance (${state.balance} 💎) — API offline.`, "info");
+      const task = (async () => {
+        lastSyncAt = Date.now();
+        const profile = resolveOperatorProfile();
+        const { startParam } = getSessionContext();
+        const res = await callApi("/api/state", {
+          user_id: profile.user_id,
+          username: profile.username,
+          start_param: startParam || state.referredBy || null
+        });
+
+        if (res.ok && readBalanceField(res.data) !== null) {
+          applyRemoteProfileState(res.data);
+          renderUI();
+          if (showFeedback) {
+            showBanner(`Synced profile & balance (${state.balance} 💎) with MongoDB Atlas.`, "success");
+          }
+          return true;
+        }
+
+        renderUI();
+        if (showFeedback) {
+          showBanner(`Using local profile & balance (${state.balance} 💎) — API offline.`, "info");
+        }
+        return false;
+      })();
+
+      if (!showFeedback) {
+        syncInFlight = task.finally(() => {
+          syncInFlight = null;
+        });
+        return syncInFlight;
       }
-      return false;
+      return task;
     }
 
     async function loadLeaderboard(showFeedback = false) {
-      const res = await callApi("/api/leaderboard?limit=25", {}, "GET");
-      const rows = Array.isArray(res.data?.leaderboard)
-        ? res.data.leaderboard
-        : (Array.isArray(res.data?.users) ? res.data.users : null);
-
-      if (res.ok && rows) {
-        state.leaderboard = rows;
-        persistAppState();
+      const now = Date.now();
+      if (!showFeedback && lbInFlight) return lbInFlight;
+      if (!showFeedback && (now - lastLbAt) < CONFIG.SYNC_COOLDOWN_MS) {
         renderLeaderboard();
-        if (showFeedback) showBanner("Operator standings refreshed from MongoDB Atlas.", "success");
-      } else {
-        renderLeaderboard();
-        if (showFeedback) showBanner("Showing cached operator standings (API offline).", "info");
+        return;
       }
+
+      const task = (async () => {
+        lastLbAt = Date.now();
+        const res = await callApi("/api/leaderboard?limit=25", {}, "GET");
+        const rows = Array.isArray(res.data?.leaderboard)
+          ? res.data.leaderboard
+          : (Array.isArray(res.data?.users) ? res.data.users : null);
+
+        if (res.ok && rows) {
+          state.leaderboard = rows;
+          persistAppState();
+          renderLeaderboard();
+          if (showFeedback) showBanner("Operator standings refreshed from MongoDB Atlas.", "success");
+        } else {
+          renderLeaderboard();
+          if (showFeedback) showBanner("Showing cached operator standings (API offline).", "info");
+        }
+      })();
+
+      if (!showFeedback) {
+        lbInFlight = task.finally(() => {
+          lbInFlight = null;
+        });
+        return lbInFlight;
+      }
+      return task;
     }
 
     function isQuestActionReady(quest) {
@@ -2022,24 +2063,33 @@
     }
 
     function renderUI() {
-      document.getElementById("headerBalance").textContent = `${state.balance} 💎`;
-      document.getElementById("balanceDisplay").textContent = `${state.balance} 💎`;
-      document.getElementById("sessionDisplay").textContent = `${state.sessionPoints}`;
-      document.getElementById("timerDisplay").textContent = `${state.timerSeconds}s`;
+      const headerBal = document.getElementById("headerBalance");
+      const balDisp = document.getElementById("balanceDisplay");
+      const sessDisp = document.getElementById("sessionDisplay");
+      const timerDisp = document.getElementById("timerDisplay");
+
+      if (headerBal) headerBal.textContent = `${state.balance} 💎`;
+      if (balDisp) balDisp.textContent = `${state.balance} 💎`;
+      if (sessDisp) sessDisp.textContent = `${state.sessionPoints}`;
+      if (timerDisp) timerDisp.textContent = `${state.timerSeconds}s`;
 
       const tapLabel = document.getElementById("tapLabel");
-      if (state.isMining) {
-        tapLabel.textContent = "PULSE ACTIVE";
-      } else if (state.roundCompleted) {
-        tapLabel.textContent = "ROUND READY";
-      } else {
-        tapLabel.textContent = "TAP TO START";
+      if (tapLabel) {
+        if (state.isMining) {
+          tapLabel.textContent = "PULSE ACTIVE";
+        } else if (state.roundCompleted) {
+          tapLabel.textContent = "ROUND READY";
+        } else {
+          tapLabel.textContent = "TAP TO START";
+        }
       }
 
       const boostLabel = document.getElementById("boostLabel");
-      boostLabel.textContent = state.boost2xActive
-        ? "2X Boost Active for This Session ✓"
-        : "Watch Ad for 2X Boost";
+      if (boostLabel) {
+        boostLabel.textContent = state.boost2xActive
+          ? "2X Boost Active for This Session ✓"
+          : "Watch Ad for 2X Boost";
+      }
 
       renderTasksUI();
       renderStarsStoreStatus();
@@ -2139,20 +2189,47 @@
     }
 
     function extractShowHandler(initResult) {
-      if (typeof initResult === "function") return initResult;
-      if (initResult && typeof initResult.show === "function") return initResult.show.bind(initResult);
-      if (initResult && typeof initResult.open === "function") return initResult.open.bind(initResult);
-      if (typeof window.show === "function") return window.show.bind(window);
+      const candidates = [
+        initResult,
+        initResult?.show,
+        initResult?.open,
+        initResult?.showAd,
+        initResult?.showRewarded,
+        window.showAd,
+        window.showRewardedAd,
+        window.show
+      ];
+
+      for (const candidate of candidates) {
+        if (typeof candidate === "function") {
+          if (
+            initResult &&
+            (candidate === initResult.show ||
+              candidate === initResult.open ||
+              candidate === initResult.showAd ||
+              candidate === initResult.showRewarded)
+          ) {
+            return candidate.bind(initResult);
+          }
+          if (candidate === window.showAd || candidate === window.showRewardedAd || candidate === window.show) {
+            return candidate.bind(window);
+          }
+          return candidate;
+        }
+      }
       return null;
     }
 
     function loadOnClickaScriptIfMissing() {
       if (typeof window.initCdTma === "function") return Promise.resolve(true);
-      const src = "https://js.onclckvd.com/in-stream-ad-admanager/tma.js";
+      const src = CONFIG.ONCLICKA_SCRIPT_SRC;
       const existing = document.querySelector(`script[src="${src}"]`);
 
       return new Promise((resolve) => {
+        let settled = false;
         const finish = (ok) => {
+          if (settled) return;
+          settled = true;
           setTimeout(() => resolve(typeof window.initCdTma === "function" || ok), 150);
         };
 
@@ -2168,23 +2245,22 @@
         s.async = true;
         s.onload = () => finish(true);
         s.onerror = () => finish(false);
+        setTimeout(() => finish(typeof window.initCdTma === "function"), 2200);
         document.head.appendChild(s);
       });
     }
 
     function initOnClicka() {
-      if (showOnClickaAd) return Promise.resolve(showOnClickaAd);
+      if (typeof showOnClickaAd === "function") return Promise.resolve(showOnClickaAd);
       if (onClickaInitPromise) return onClickaInitPromise;
 
       onClickaInitPromise = loadOnClickaScriptIfMissing()
-        .then(() => {
+        .then(async () => {
           if (typeof window.initCdTma !== "function" || !CONFIG.ONCLICKA_SPOT_ID) {
-            pushTelemetry("WARN", "OnClicka TMA SDK (window.initCdTma) not detected yet");
+            pushTelemetry("INFO", "OnClicka TMA SDK not active yet");
             return null;
           }
-          return window.initCdTma({ id: CONFIG.ONCLICKA_SPOT_ID });
-        })
-        .then((res) => {
+          const res = await window.initCdTma({ id: CONFIG.ONCLICKA_SPOT_ID });
           const fn = extractShowHandler(res);
           showOnClickaAd = fn;
           pushTelemetry("INFO", "OnClicka TMA initialized", {
@@ -2205,17 +2281,22 @@
     }
 
     async function handleWatchAdBoost() {
+      if (adPlaying) return;
       if (state.boost2xActive) {
         showBanner("2X Boost is already active for this session.", "info");
         return;
       }
 
+      adPlaying = true;
       const boostBtn = document.getElementById("boostBtn");
-      boostBtn.disabled = true;
+      if (boostBtn) boostBtn.disabled = true;
       showBanner("Requesting rewarded ad...", "info");
 
       try {
-        const showFn = showOnClickaAd || await initOnClicka();
+        const showFn = (typeof showOnClickaAd === "function")
+          ? showOnClickaAd
+          : await initOnClicka();
+
         if (typeof showFn === "function") {
           await showFn();
           state.boost2xActive = true;
@@ -2223,14 +2304,15 @@
           renderUI();
           showBanner("Rewarded ad complete! 2X Boost active for this session.", "success");
         } else {
-          throw new Error("Ad SDK unavailable in this environment");
+          throw new Error("Ad handler unavailable in current session");
         }
       } catch (err) {
         const msg = err?.description || err?.message || "Ad closed or unavailable";
         pushTelemetry("WARN", "Rewarded ad not completed", msg);
         showBanner(`Ad boost unavailable (${msg}). You can still save your session.`, "info");
       } finally {
-        boostBtn.disabled = false;
+        adPlaying = false;
+        if (boostBtn) boostBtn.disabled = false;
       }
     }
 
@@ -2246,7 +2328,7 @@
       }
 
       const saveBtn = document.getElementById("saveBtn");
-      saveBtn.disabled = true;
+      if (saveBtn) saveBtn.disabled = true;
 
       const multiplier = state.boost2xActive ? 2 : 1;
       const earned = state.sessionPoints * multiplier;
@@ -2287,7 +2369,7 @@
         pushTelemetry("ERROR", "Session submission failed", err.message);
         showBanner(`Could not save session: ${err.message}`, "error");
       } finally {
-        saveBtn.disabled = false;
+        if (saveBtn) saveBtn.disabled = false;
       }
     }
 
