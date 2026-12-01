@@ -2188,15 +2188,27 @@
       }
     }
 
+    // =========================================================================
+    // REWARDED AD SDK HANDLER (OnClicka TMA + Global Fallbacks + Retry Support)
+    // =========================================================================
     function extractShowHandler(initResult) {
+      const initFn = typeof window.initCdTma === "function" ? window.initCdTma : null;
       const candidates = [
         initResult,
         initResult?.show,
         initResult?.open,
         initResult?.showAd,
         initResult?.showRewarded,
+        initResult?.showRewardedAd,
+        initFn?.show,
+        initFn?.open,
+        initFn?.showAd,
+        initFn?.showRewarded,
         window.showAd,
         window.showRewardedAd,
+        window.showRewarded,
+        window.openAd,
+        window.showCdAd,
         window.show
       ];
 
@@ -2207,11 +2219,28 @@
             (candidate === initResult.show ||
               candidate === initResult.open ||
               candidate === initResult.showAd ||
-              candidate === initResult.showRewarded)
+              candidate === initResult.showRewarded ||
+              candidate === initResult.showRewardedAd)
           ) {
             return candidate.bind(initResult);
           }
-          if (candidate === window.showAd || candidate === window.showRewardedAd || candidate === window.show) {
+          if (
+            initFn &&
+            (candidate === initFn.show ||
+              candidate === initFn.open ||
+              candidate === initFn.showAd ||
+              candidate === initFn.showRewarded)
+          ) {
+            return candidate.bind(initFn);
+          }
+          if (
+            candidate === window.showAd ||
+            candidate === window.showRewardedAd ||
+            candidate === window.showRewarded ||
+            candidate === window.openAd ||
+            candidate === window.showCdAd ||
+            candidate === window.show
+          ) {
             return candidate.bind(window);
           }
           return candidate;
@@ -2220,64 +2249,159 @@
       return null;
     }
 
-    function loadOnClickaScriptIfMissing() {
-      if (typeof window.initCdTma === "function") return Promise.resolve(true);
+    function loadOnClickaScriptIfMissing(forceReload = false) {
+      if (!forceReload && typeof window.initCdTma === "function") {
+        return Promise.resolve(true);
+      }
+
       const src = CONFIG.ONCLICKA_SCRIPT_SRC;
-      const existing = document.querySelector(`script[src="${src}"]`);
+      let existing = document.querySelector(`script[src="${src}"]`);
+
+      if (forceReload && existing) {
+        existing.remove();
+        existing = null;
+      }
 
       return new Promise((resolve) => {
         let settled = false;
         const finish = (ok) => {
           if (settled) return;
           settled = true;
-          setTimeout(() => resolve(typeof window.initCdTma === "function" || ok), 150);
+          setTimeout(() => {
+            const hasSdk = typeof window.initCdTma === "function" ||
+              typeof window.showAd === "function" ||
+              typeof window.showRewardedAd === "function";
+            resolve(hasSdk || ok);
+          }, 200);
         };
 
         if (existing) {
           existing.addEventListener("load", () => finish(true), { once: true });
           existing.addEventListener("error", () => finish(false), { once: true });
-          setTimeout(() => finish(typeof window.initCdTma === "function"), 1800);
+          setTimeout(() => {
+            finish(typeof window.initCdTma === "function");
+          }, 2500);
           return;
         }
 
-        const s = document.createElement("script");
-        s.src = src;
-        s.async = true;
-        s.onload = () => finish(true);
-        s.onerror = () => finish(false);
-        setTimeout(() => finish(typeof window.initCdTma === "function"), 2200);
-        document.head.appendChild(s);
+        const scriptEl = document.createElement("script");
+        scriptEl.src = forceReload ? `${src}?_t=${Date.now()}` : src;
+        scriptEl.async = true;
+        scriptEl.onload = () => finish(true);
+        scriptEl.onerror = (err) => {
+          pushTelemetry("WARN", "OnClicka script failed to load", err?.message || src);
+          finish(false);
+        };
+        setTimeout(() => {
+          finish(typeof window.initCdTma === "function");
+        }, 3000);
+        document.head.appendChild(scriptEl);
       });
     }
 
-    function initOnClicka() {
-      if (typeof showOnClickaAd === "function") return Promise.resolve(showOnClickaAd);
-      if (onClickaInitPromise) return onClickaInitPromise;
+    async function tryInitializeSdkOnce(forceReload = false) {
+      await loadOnClickaScriptIfMissing(forceReload);
 
-      onClickaInitPromise = loadOnClickaScriptIfMissing()
-        .then(async () => {
-          if (typeof window.initCdTma !== "function" || !CONFIG.ONCLICKA_SPOT_ID) {
-            pushTelemetry("INFO", "OnClicka TMA SDK not active yet");
-            return null;
+      const spotId = String(CONFIG.ONCLICKA_SPOT_ID || "").trim();
+      if (!spotId) {
+        pushTelemetry("WARN", "ONCLICKA_SPOT_ID is empty");
+        return null;
+      }
+
+      if (typeof window.initCdTma === "function") {
+        try {
+          const initResult = await window.initCdTma({ id: spotId, spotId });
+          const fn = extractShowHandler(initResult);
+          if (typeof fn === "function") {
+            pushTelemetry("INFO", "OnClicka TMA handler resolved", {
+              spotId,
+              resultType: typeof initResult,
+              keys: initResult && typeof initResult === "object" ? Object.keys(initResult) : []
+            });
+            return fn;
           }
-          const res = await window.initCdTma({ id: CONFIG.ONCLICKA_SPOT_ID });
-          const fn = extractShowHandler(res);
-          showOnClickaAd = fn;
-          pushTelemetry("INFO", "OnClicka TMA initialized", {
-            spotId: CONFIG.ONCLICKA_SPOT_ID,
-            hasShowHandler: typeof fn === "function",
-            initType: typeof res,
-            keys: res && typeof res === "object" ? Object.keys(res) : []
+          pushTelemetry("WARN", "initCdTma returned without direct show function", {
+            spotId,
+            resultType: typeof initResult,
+            keys: initResult && typeof initResult === "object" ? Object.keys(initResult) : []
           });
-          return showOnClickaAd;
-        })
-        .catch((err) => {
+        } catch (err) {
+          pushTelemetry("WARN", "initCdTma threw during setup", err?.message || String(err));
+        }
+      }
+
+      const fallbackFn = extractShowHandler(null);
+      if (typeof fallbackFn === "function") {
+        pushTelemetry("INFO", "Using global ad show handler fallback");
+        return fallbackFn;
+      }
+
+      return null;
+    }
+
+    function initOnClicka(forceRetry = false) {
+      if (!forceRetry && typeof showOnClickaAd === "function") {
+        return Promise.resolve(showOnClickaAd);
+      }
+      if (!forceRetry && onClickaInitPromise) {
+        return onClickaInitPromise;
+      }
+
+      onClickaInitPromise = (async () => {
+        let fn = await tryInitializeSdkOnce(false);
+        if (typeof fn !== "function") {
+          pushTelemetry("INFO", "Retrying OnClicka SDK initialization...");
+          await new Promise((r) => setTimeout(r, 600));
+          fn = await tryInitializeSdkOnce(forceRetry);
+        }
+        showOnClickaAd = typeof fn === "function" ? fn : null;
+        return showOnClickaAd;
+      })().finally(() => {
+        if (!showOnClickaAd) {
           onClickaInitPromise = null;
-          pushTelemetry("WARN", "OnClicka initialization note", err?.message || String(err));
-          return null;
-        });
+        }
+      });
 
       return onClickaInitPromise;
+    }
+
+    function invokeAdShowFunction(showFn) {
+      return new Promise((resolve, reject) => {
+        let completed = false;
+        const done = (err) => {
+          if (completed) return;
+          completed = true;
+          clearTimeout(safetyTimer);
+          if (err) reject(err);
+          else resolve(true);
+        };
+
+        const safetyTimer = setTimeout(() => {
+          done(new Error("Ad playback timed out"));
+        }, 30000);
+
+        let returned;
+        try {
+          returned = showFn({
+            onReward: () => done(null),
+            onSuccess: () => done(null),
+            onClose: () => done(null),
+            onError: (e) => done(new Error(e?.message || e || "Ad playback error"))
+          });
+        } catch (syncErr) {
+          done(syncErr);
+          return;
+        }
+
+        if (returned && typeof returned.then === "function") {
+          returned.then(
+            () => done(null),
+            (asyncErr) => done(asyncErr || new Error("Ad closed or unavailable"))
+          );
+        } else if (returned !== undefined) {
+          done(null);
+        }
+      });
     }
 
     async function handleWatchAdBoost() {
@@ -2290,22 +2414,24 @@
       adPlaying = true;
       const boostBtn = document.getElementById("boostBtn");
       if (boostBtn) boostBtn.disabled = true;
-      showBanner("Requesting rewarded ad...", "info");
+      showBanner("Preparing rewarded ad handler...", "info");
 
       try {
         const showFn = (typeof showOnClickaAd === "function")
           ? showOnClickaAd
-          : await initOnClicka();
+          : await initOnClicka(true);
 
-        if (typeof showFn === "function") {
-          await showFn();
-          state.boost2xActive = true;
-          persistAppState();
-          renderUI();
-          showBanner("Rewarded ad complete! 2X Boost active for this session.", "success");
-        } else {
+        if (typeof showFn !== "function") {
           throw new Error("Ad handler unavailable in current session");
         }
+
+        showBanner("Playing rewarded ad...", "info");
+        await invokeAdShowFunction(showFn);
+
+        state.boost2xActive = true;
+        persistAppState();
+        renderUI();
+        showBanner("Rewarded ad complete! 2X Boost active for this session.", "success");
       } catch (err) {
         const msg = err?.description || err?.message || "Ad closed or unavailable";
         pushTelemetry("WARN", "Rewarded ad not completed", msg);
@@ -2566,7 +2692,7 @@
       bindEvents();
       initTelegram();
       initTonConnect();
-      initOnClicka();
+      initOnClicka(false);
       renderUI();
 
       const synced = await syncUserData(false);
@@ -2579,4 +2705,4 @@
     })();
   </script>
 </body>
-  </html>
+</html>
