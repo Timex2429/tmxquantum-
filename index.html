@@ -147,7 +147,13 @@
       justify-content: center;
       gap: 8px;
       cursor: pointer;
-      transition: transform 0.08s ease, box-shadow 0.15s ease;
+      transition: transform 0.08s ease, box-shadow 0.15s ease, opacity 0.2s ease;
+    }
+
+    .tap-btn.paused {
+      border-color: rgba(251, 191, 36, 0.85);
+      background:
+        radial-gradient(circle at 35% 28%, rgba(251, 191, 36, 0.35), rgba(14, 116, 144, 0.85) 58%, #072038 100%);
     }
 
     .tap-btn:active {
@@ -638,6 +644,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
       margin-bottom: 8px;
       font-size: 12px;
       font-weight: 700;
@@ -720,7 +728,8 @@
     <section id="diagBox" class="diag-box" aria-label="Diagnostic Console">
       <div class="diag-header">
         <span>🛠️ Live Error & API Log</span>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-ghost" id="btnTestAdSdk" type="button">Test Ad SDK</button>
           <button class="btn btn-ghost" id="btnTestApi" type="button">Test API</button>
           <button class="btn btn-ghost" id="btnClearLogs" type="button">Clear</button>
         </div>
@@ -750,8 +759,8 @@
           <span class="tap-bolt">⚡</span>
           <span id="tapLabel">TAP TO START</span>
         </button>
-        <p class="helper-text">
-          15-second quantum pulse round • Optional 2X rewarded boost
+        <p class="helper-text" id="mineHelperText">
+          15-second quantum pulse round • Pauses automatically after each round until saved
         </p>
       </div>
 
@@ -987,7 +996,7 @@
       <div class="card">
         <h2 class="card-title">Telemetry & Diagnostics</h2>
         <p class="card-desc">
-          Open the diagnostic log to inspect API calls, ad events, or local state behavior.
+          Open the diagnostic log to inspect API calls, OnClicka ad events, or local state behavior.
         </p>
         <button class="btn btn-ghost" id="btnToggleDiag" style="width:100%;" type="button" onclick="document.getElementById('diagBox')?.classList.toggle('open')">
           🛠️ Toggle Error & API Log
@@ -1083,6 +1092,7 @@
       API_BASE_URL: "",
       ONCLICKA_SPOT_ID: "615600",
       ONCLICKA_SCRIPT_SRC: "https://js.onclckvd.com/in-stream-ad-admanager/tma.js",
+      AD_TIMEOUT_MS: 30000,
       TON_APP_URL: "https://ton.app",
       TON_MANIFEST_URL: "https://www.tmxquantum.site/tonconnect-manifest.json",
       BOT_USERNAME: "Tmxqunbot",
@@ -1175,6 +1185,7 @@
       sessionPoints: 0,
       timerSeconds: CONFIG.ROUND_SECONDS,
       isMining: false,
+      roundPaused: false,
       roundCompleted: false,
       boost2xActive: false,
       minedRoundsSaved: 0,
@@ -1214,12 +1225,16 @@
         const raw = readStorage(CONFIG.STORAGE_KEY);
         if (!raw) return { ...initialAppState };
         const parsed = JSON.parse(raw);
+        const savedPoints = Number(parsed.sessionPoints) || 0;
         return {
           ...initialAppState,
           ...parsed,
           isMining: false,
+          roundPaused: savedPoints > 0,
+          roundCompleted: savedPoints > 0,
           timerSeconds: CONFIG.ROUND_SECONDS,
           balance: Number(parsed.balance) || 0,
+          sessionPoints: savedPoints,
           minedRoundsSaved: Number(parsed.minedRoundsSaved) || 0,
           sharedAppCount: Number(parsed.sharedAppCount) || 0,
           loginStreak: Number(parsed.loginStreak) || 0,
@@ -2073,14 +2088,31 @@
       if (sessDisp) sessDisp.textContent = `${state.sessionPoints}`;
       if (timerDisp) timerDisp.textContent = `${state.timerSeconds}s`;
 
+      const tapBtn = document.getElementById("tapBtn");
       const tapLabel = document.getElementById("tapLabel");
+      const helperText = document.getElementById("mineHelperText");
+
+      if (tapBtn) {
+        tapBtn.classList.toggle("paused", !state.isMining && (state.roundPaused || state.sessionPoints > 0));
+      }
+
       if (tapLabel) {
         if (state.isMining) {
           tapLabel.textContent = "PULSE ACTIVE";
-        } else if (state.roundCompleted) {
-          tapLabel.textContent = "ROUND READY";
+        } else if (state.roundPaused || state.sessionPoints > 0 || state.roundCompleted) {
+          tapLabel.textContent = "ROUND PAUSED";
         } else {
           tapLabel.textContent = "TAP TO START";
+        }
+      }
+
+      if (helperText) {
+        if (state.isMining) {
+          helperText.textContent = "Tap rapidly while timer runs • Auto-pauses at 0s";
+        } else if (state.roundPaused || state.sessionPoints > 0 || state.roundCompleted) {
+          helperText.textContent = "Round paused! Optional 2X ad boost or tap Submit & Save Session to start next round.";
+        } else {
+          helperText.textContent = "15-second quantum pulse round • Pauses automatically after each round until saved";
         }
       }
 
@@ -2148,14 +2180,34 @@
       }
     }
 
+    function pauseQuantumRound(reason = "Round paused") {
+      clearInterval(pulseTicker);
+      pulseTicker = null;
+      state.isMining = false;
+      state.roundPaused = true;
+      state.roundCompleted = true;
+      persistAppState();
+      renderUI();
+      pushTelemetry("INFO", reason, {
+        timerSeconds: state.timerSeconds,
+        sessionPoints: state.sessionPoints
+      });
+    }
+
     function startQuantumCycle() {
       if (state.isMining) return;
-      clearInterval(pulseTicker);
+      if (state.roundPaused || state.sessionPoints > 0 || state.roundCompleted) {
+        showBanner("Round is paused. Tap Submit & Save Session to save points and unlock the next round.", "info");
+        return;
+      }
 
+      clearInterval(pulseTicker);
       state.isMining = true;
+      state.roundPaused = false;
       state.roundCompleted = false;
       state.timerSeconds = CONFIG.ROUND_SECONDS;
       state.sessionPoints = 1;
+      persistAppState();
       renderUI();
       showBanner("15-second quantum round active! Tap to build session points.", "info");
 
@@ -2163,11 +2215,8 @@
         state.timerSeconds -= 1;
         if (state.timerSeconds <= 0) {
           state.timerSeconds = 0;
-          state.isMining = false;
-          state.roundCompleted = true;
-          clearInterval(pulseTicker);
-          renderUI();
-          showBanner("Round complete! Optional 2X ad boost available or save session.", "success");
+          pauseQuantumRound("Round auto-paused at 0s");
+          showBanner("Round paused at 0s! Optional 2X ad boost or tap Submit & Save Session.", "success");
         } else {
           renderUI();
         }
@@ -2255,7 +2304,7 @@
       }
 
       const src = CONFIG.ONCLICKA_SCRIPT_SRC;
-      let existing = document.querySelector(`script[src="${src}"]`);
+      let existing = document.querySelector(`script[src^="${src}"]`);
 
       if (forceReload && existing) {
         existing.remove();
@@ -2268,7 +2317,8 @@
           if (settled) return;
           settled = true;
           setTimeout(() => {
-            const hasSdk = typeof window.initCdTma === "function" ||
+            const hasSdk =
+              typeof window.initCdTma === "function" ||
               typeof window.showAd === "function" ||
               typeof window.showRewardedAd === "function";
             resolve(hasSdk || ok);
@@ -2299,6 +2349,18 @@
       });
     }
 
+    function buildAdSdkConfig() {
+      const profile = resolveOperatorProfile();
+      const { initData } = getSessionContext();
+      const spotNum = Number(CONFIG.ONCLICKA_SPOT_ID);
+      return {
+        id: Number.isFinite(spotNum) ? spotNum : CONFIG.ONCLICKA_SPOT_ID,
+        spotId: String(CONFIG.ONCLICKA_SPOT_ID || "").trim(),
+        userId: profile.user_id,
+        initData: initData || undefined
+      };
+    }
+
     async function tryInitializeSdkOnce(forceReload = false) {
       await loadOnClickaScriptIfMissing(forceReload);
 
@@ -2308,13 +2370,16 @@
         return null;
       }
 
+      const adConfig = buildAdSdkConfig();
+
       if (typeof window.initCdTma === "function") {
         try {
-          const initResult = await window.initCdTma({ id: spotId, spotId });
+          const initResult = await window.initCdTma(adConfig);
           const fn = extractShowHandler(initResult);
           if (typeof fn === "function") {
             pushTelemetry("INFO", "OnClicka TMA handler resolved", {
               spotId,
+              userId: adConfig.userId,
               resultType: typeof initResult,
               keys: initResult && typeof initResult === "object" ? Object.keys(initResult) : []
             });
@@ -2378,16 +2443,18 @@
 
         const safetyTimer = setTimeout(() => {
           done(new Error("Ad playback timed out"));
-        }, 30000);
+        }, CONFIG.AD_TIMEOUT_MS);
+
+        const callbacks = {
+          onReward: () => done(null),
+          onSuccess: () => done(null),
+          onClose: () => done(null),
+          onError: (e) => done(new Error(e?.message || e?.description || e || "Ad playback error"))
+        };
 
         let returned;
         try {
-          returned = showFn({
-            onReward: () => done(null),
-            onSuccess: () => done(null),
-            onClose: () => done(null),
-            onError: (e) => done(new Error(e?.message || e || "Ad playback error"))
-          });
+          returned = showFn(callbacks);
         } catch (syncErr) {
           done(syncErr);
           return;
@@ -2398,10 +2465,26 @@
             () => done(null),
             (asyncErr) => done(asyncErr || new Error("Ad closed or unavailable"))
           );
-        } else if (returned !== undefined) {
-          done(null);
         }
       });
+    }
+
+    async function inspectAdSdk() {
+      showBanner("Inspecting OnClicka TMA ad handler...", "info");
+      const fn = await initOnClicka(true);
+      const summary = {
+        spotId: CONFIG.ONCLICKA_SPOT_ID,
+        scriptLoaded: Boolean(document.querySelector(`script[src^="${CONFIG.ONCLICKA_SCRIPT_SRC}"]`)),
+        initCdTmaPresent: typeof window.initCdTma === "function",
+        handlerReady: typeof fn === "function"
+      };
+      pushTelemetry("INFO", "Ad SDK diagnostic check", summary);
+      showBanner(
+        summary.handlerReady
+          ? `Ad handler ready for spot ${summary.spotId}.`
+          : `Ad handler not ready yet (initCdTma=${summary.initCdTmaPresent}). Check logs.`,
+        summary.handlerReady ? "success" : "info"
+      );
     }
 
     async function handleWatchAdBoost() {
@@ -2444,12 +2527,17 @@
 
     async function handleSubmitSession() {
       if (state.isMining) {
-        showBanner("Let the 15s timer finish before submitting the round.", "info");
+        showBanner("Let the 15s timer pause first before submitting the round.", "info");
         return;
       }
 
       if (state.sessionPoints <= 0) {
-        showBanner("Start a mining round first so you have session points to save.", "info");
+        state.roundPaused = false;
+        state.roundCompleted = false;
+        state.timerSeconds = CONFIG.ROUND_SECONDS;
+        persistAppState();
+        renderUI();
+        showBanner("Ready for a new 15-second mining round! Tap to start.", "info");
         return;
       }
 
@@ -2477,9 +2565,13 @@
           state.leaderboard = res.data.leaderboard;
         }
 
+        clearInterval(pulseTicker);
+        pulseTicker = null;
         state.minedRoundsSaved += 1;
         state.sessionPoints = 0;
         state.timerSeconds = CONFIG.ROUND_SECONDS;
+        state.isMining = false;
+        state.roundPaused = false;
         state.roundCompleted = false;
         state.boost2xActive = false;
         persistAppState();
@@ -2487,8 +2579,8 @@
 
         showBanner(
           res.ok
-            ? `Saved +${earned} 💎! Balance: ${state.balance} 💎.`
-            : `Saved +${earned} 💎 locally (API offline). Balance: ${state.balance} 💎.`,
+            ? `Saved +${earned} 💎! Next round unlocked. Balance: ${state.balance} 💎.`
+            : `Saved +${earned} 💎 locally (API offline). Next round unlocked. Balance: ${state.balance} 💎.`,
           "success"
         );
       } catch (err) {
@@ -2669,6 +2761,7 @@
       document.getElementById("spinWinBtn")?.addEventListener("click", handleSpinAndWin);
       document.getElementById("btnCopyRef")?.addEventListener("click", copyReferralLink);
       document.getElementById("btnShareRef")?.addEventListener("click", shareReferralInvite);
+      document.getElementById("btnTestAdSdk")?.addEventListener("click", inspectAdSdk);
       document.getElementById("btnTestApi")?.addEventListener("click", runHealthCheck);
       document.getElementById("btnClearLogs")?.addEventListener("click", clearLogs);
 
@@ -2705,4 +2798,4 @@
     })();
   </script>
 </body>
-</html>
+  </html>
