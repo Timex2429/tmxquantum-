@@ -788,8 +788,24 @@
       <div class="card">
         <h2 class="card-title">Ecosystem & Community Quests</h2>
         <p class="card-desc">
-          Select <strong>Open</strong> to visit a channel or app page first, then select <strong>Verify</strong> to claim your 💎 reward.
+          Select <strong>Open</strong> to visit a channel, group, or app page first, then select <strong>Verify</strong> to claim your 💎 reward.
         </p>
+
+        <div class="task-item">
+          <div>
+            <div style="font-weight:700;font-size:13px;">Join Telegram Channel (ID: 3905270338)</div>
+            <div class="task-meta">Quest Reward: +300 💎</div>
+          </div>
+          <button class="btn btn-primary btn-ghost" id="task-tg-channel-3905270338" type="button">Open</button>
+        </div>
+
+        <div class="task-item">
+          <div>
+            <div style="font-weight:700;font-size:13px;">Join TMX-Quantum Official chat</div>
+            <div class="task-meta">Official Telegram Group • Quest Reward: +300 💎</div>
+          </div>
+          <button class="btn btn-primary btn-ghost" id="task-tg-group-tmxquantum" type="button">Open</button>
+        </div>
 
         <div class="task-item">
           <div>
@@ -805,14 +821,6 @@
             <div class="task-meta">Quest Reward: +300 💎</div>
           </div>
           <button class="btn btn-primary btn-ghost" id="task-x-timex2429" type="button">Open</button>
-        </div>
-
-        <div class="task-item">
-          <div>
-            <div style="font-weight:700;font-size:13px;">Follow on Instagram (@tmxquantum245)</div>
-            <div class="task-meta">Quest Reward: +300 💎</div>
-          </div>
-          <button class="btn btn-primary btn-ghost" id="task-ig-tmxquantum245" type="button">Open</button>
         </div>
 
         <div class="task-item">
@@ -867,7 +875,7 @@
         <div class="user-summary-box">
           <div>
             <div id="profileDisplayName" style="font-weight:700;font-size:14px;">Operator</div>
-            <div id="profileUserId" class="user-id-tag">ID: guest_local • Quests: 0/8</div>
+            <div id="profileUserId" class="user-id-tag">ID: guest_local • Quests: 0/9</div>
             <div id="profileTonWallet" class="ton-wallet-tag">💎 TON Wallet: Not Connected</div>
           </div>
           <div id="profileBalance" class="user-bal-tag">0 💎</div>
@@ -1096,6 +1104,9 @@
       TON_APP_URL: "https://ton.app",
       TON_MANIFEST_URL: "https://www.tmxquantum.site/tonconnect-manifest.json",
       BOT_USERNAME: "Tmxqunbot",
+      TG_CHANNEL_ID: "3905270338",
+      TG_GROUP_TITLE: "TMX-Quantum Official chat",
+      TG_GROUP_URL: "https://t.me/tmxquan_hub",
       REFERRAL_REWARD: 250,
       DAILY_LOGIN_REWARD: 200,
       SEVENTH_DAY_BONUS: 2000,
@@ -1119,9 +1130,10 @@
     ];
 
     const QUEST_CATALOG = [
+      { id: "tg_channel_3905270338", elId: "task-tg-channel-3905270338", reward: 300, url: `https://t.me/c/${CONFIG.TG_CHANNEL_ID}`, requiresVisit: true, actionType: "link" },
+      { id: "tg_group_tmxquantum", elId: "task-tg-group-tmxquantum", reward: 300, url: CONFIG.TG_GROUP_URL, requiresVisit: true, actionType: "link" },
       { id: "bot_tmxqunbot", elId: "task-bot-tmxqunbot", reward: 300, url: "https://t.me/Tmxqunbot", requiresVisit: true, actionType: "link" },
       { id: "x_timex2429", elId: "task-x-timex2429", reward: 300, url: "https://x.com/timex2429", requiresVisit: true, actionType: "link" },
-      { id: "ig_tmxquantum245", elId: "task-ig-tmxquantum245", reward: 300, url: "https://instagram.com/tmxquantum245", requiresVisit: true, actionType: "link" },
       { id: "fb_tmxquantum", elId: "task-fb-tmxquantum", reward: 300, url: "https://www.facebook.com/profile.php?id=61595898467380", requiresVisit: true, actionType: "link" },
       { id: "tt_tmxquantum", elId: "task-tt-tmxquantum", reward: 300, url: "https://www.tiktok.com/@tmxquantum", requiresVisit: true, actionType: "link" },
       { id: "tonapp_upvote", elId: "task-tonapp-upvote", reward: 300, url: "https://ton.app/app/tmxquantum", requiresVisit: true, actionType: "link" },
