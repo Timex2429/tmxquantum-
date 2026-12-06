@@ -2,6 +2,7 @@ import process from "node:process";
 
 const TELEGRAM_API_TIMEOUT_MS = 5000;
 const DEFAULT_CHANNEL_ID = "3905270338";
+const DEFAULT_BOT_USERNAME = "Tmxqunbot";
 
 const REMINDER_PRESETS = {
   mining:
@@ -53,12 +54,12 @@ function getCandidateChannelIds(body) {
   return candidates;
 }
 
-async function sendTelegramMessage(botToken, payload) {
+async function callTelegramApi(botToken, method, payload) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), TELEGRAM_API_TIMEOUT_MS);
 
   try {
-    const telegramApiUrl = `https://api.telegram.org/bot${botToken}/sendMessage`;
+    const telegramApiUrl = `https://api.telegram.org/bot${botToken}/${method}`;
     const telegramRes = await fetch(telegramApiUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -73,6 +74,72 @@ async function sendTelegramMessage(botToken, payload) {
     clearTimeout(timeoutId);
     throw error;
   }
+}
+
+async function sendTelegramMessage(botToken, payload) {
+  return callTelegramApi(botToken, "sendMessage", payload);
+}
+
+async function handleInlineQuery(botToken, inlineQuery) {
+  const queryId = inlineQuery.id;
+  const fromUser = inlineQuery.from;
+  const searchText = (inlineQuery.query || "").trim().toLowerCase();
+
+  const botUsername = (process.env.BOT_USERNAME || DEFAULT_BOT_USERNAME).replace(/^@/, "");
+  const miniAppDirectLink = `https://t.me/${botUsername}?startapp=inline`;
+  const refParam = fromUser?.id ? `ref_${fromUser.id}` : "inline";
+  const inviteLink = `https://t.me/${botUsername}?startapp=${refParam}`;
+  const customMiniAppUrl = (process.env.MINI_APP_URL || "").trim();
+
+  const launchKeyboard = customMiniAppUrl
+    ? [[{ text: "🚀 Open TMX Quantum", web_app: { url: customMiniAppUrl } }]]
+    : [[{ text: "🚀 Open TMX Quantum", url: miniAppDirectLink }]];
+
+  const results = [
+    {
+      type: "article",
+      id: "tmx_launch_app",
+      title: "Launch TMX Quantum",
+      description: "Open the Telegram-Native Cloud Mining Mini App",
+      input_message_content: {
+        message_text:
+          "⚡ <b>TMX-QUANTUM</b> — Telegram-Native Cloud Mining Protocol\n\nTap below to open the Mini App and start mining 💎.",
+        parse_mode: "HTML",
+      },
+      reply_markup: {
+        inline_keyboard: launchKeyboard,
+      },
+    },
+    {
+      type: "article",
+      id: "tmx_share_invite",
+      title: "Share TMX Quantum Invite",
+      description: "Send a personal invite card with your referral link",
+      input_message_content: {
+        message_text: `⚡ Join me on <b>TMX-QUANTUM</b> and start cloud mining directly inside Telegram:\n${inviteLink}`,
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
+      },
+      reply_markup: {
+        inline_keyboard: [[{ text: "⚡ Join TMX Quantum", url: inviteLink }]],
+      },
+    },
+  ];
+
+  const filteredResults = searchText
+    ? results.filter(
+        (item) =>
+          item.title.toLowerCase().includes(searchText) ||
+          item.description.toLowerCase().includes(searchText)
+      )
+    : results;
+
+  return callTelegramApi(botToken, "answerInlineQuery", {
+    inline_query_id: queryId,
+    results: filteredResults.length > 0 ? filteredResults : results,
+    cache_time: 10,
+    is_personal: true,
+  });
 }
 
 export default async function handler(req, res) {
@@ -119,6 +186,41 @@ export default async function handler(req, res) {
     }
   }
 
+  // 1. Handle Telegram Inline Query updates (when users type @Tmxqunbot in any chat)
+  if (body.inline_query && typeof body.inline_query === "object") {
+    try {
+      const result = await handleInlineQuery(botToken, body.inline_query);
+      if (!result.ok) {
+        return res.status(200).json({
+          success: false,
+          message: result.data?.description || "Failed to answer inline query.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Inline query answered successfully.",
+      });
+    } catch (error) {
+      const isTimeout = error?.name === "AbortError";
+      return res.status(200).json({
+        success: false,
+        message: isTimeout
+          ? "Telegram API request timed out."
+          : error?.message || "Internal server error handling inline query.",
+      });
+    }
+  }
+
+  // 2. Acknowledge Telegram Chosen Inline Result or standard Bot updates cleanly
+  if (body.chosen_inline_result || body.update_id !== undefined) {
+    return res.status(200).json({
+      success: true,
+      message: "Telegram update acknowledged.",
+    });
+  }
+
+  // 3. Handle Channel Posts / Announcements / Reminders
   const isChannelPost = body.target === "channel" || body.action === "channel";
 
   if (isChannelPost) {
@@ -141,7 +243,8 @@ export default async function handler(req, res) {
       });
     }
 
-    const presetKey = typeof body.reminderType === "string" ? body.reminderType.trim().toLowerCase() : "";
+    const presetKey =
+      typeof body.reminderType === "string" ? body.reminderType.trim().toLowerCase() : "";
     const rawMessage =
       body.message ||
       body.text ||
@@ -203,7 +306,7 @@ export default async function handler(req, res) {
     }
   }
 
-  // Default: user notification
+  // 4. Default: Direct User Notification
   const userId = extractUserId(body);
   if (!userId) {
     return res.status(400).json({
@@ -246,4 +349,4 @@ export default async function handler(req, res) {
         : error?.message || "Internal server error occurred.",
     });
   }
-    }
+      }
